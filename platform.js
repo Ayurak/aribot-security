@@ -146,7 +146,7 @@ async function traced(o, scanId) {
 }
 const gap = r => (r.gaps || [])[0] || (r.requirements || []).flatMap(q => q.gaps || [])[0] || '';
 // Aribot stores an open verdict when it could not read the answer of its AI. That is no check: no confidence and no evidence.
-const unread = r => r.verification.status === 'not_mitigated' && r.verification.confidence === 0 && !r.evidence;
+const unread = r => r.verification.could_not_check === true || r.verification.status === 'not_mitigated' && r.verification.confidence === 0 && !r.evidence;
 
 async function scan(o) {
   const level = threshold(o.failOn);
@@ -167,6 +167,12 @@ async function scan(o) {
   const tables = [{ title: 'Findings', head: ['Severity', 'Where', 'Finding', 'Details'], rows: issues.map(i => [i.severity, `${i.file_path || ''}${i.line_start ? `:${i.line_start}` : ''}`, i.title, i.ai_recommendation || i.description || '']) }];
   const notes = [`${d.files_scanned} files scanned, ${Number(d.issues_found) || 0} findings (${counts(by)}).`];
   let status = over(by, level) ? 'fail' : 'pass';
+  // Files the AI gave no readable answer for were not checked: with a limit set, that is not a pass.
+  const missed = Number((d.summary || {}).unexamined_count) || 0;
+  if (missed) {
+    const m = `${missed} files could not be checked: ${((d.summary || {}).unexamined_files || []).slice(0, 10).join(', ')}. Run the scan again.`;
+    lines.push(clean(m)); notes.push(m); if (status === 'pass') status = level === 'none' ? 'warn' : 'fail';
+  }
   if (d.diagram || d.diagram_uuid) {
     const v = await traced(o, scanId); data.traceability = v.t;
     const line = `Traceability: ${v.total} threats in the design, ${v.checked} checked in this code (${v.fixed} fixed, ${v.partly} partly, ${v.checked - v.fixed - v.partly} open), ${v.cloud} need a cloud scan${v.unread ? `, ${v.unread} could not be checked` : ''}`;
@@ -178,7 +184,7 @@ async function scan(o) {
   } else lines.push('No threat model is linked, so there is no traceability. Set the diagram input.');
   if (!repo) lines.push('This repository is not connected in Aribot, so fixes cannot be opened as pull requests.');
   if (!repo) notes.push('Connect this repository in Aribot to open fixes as pull requests.');
-  return { lines, status, outcome: 'scanned', outputs: { scan: scanId }, data, title: 'Aribot code scan', reason: limit(status === 'fail', level, 'findings'), tables, notes,
+  return { lines, status, outcome: 'scanned', outputs: { scan: scanId }, data, title: 'Aribot code scan', reason: limit(over(by, level), level, 'findings') || (missed ? `${missed} files could not be checked.` : ''), tables, notes,
     marks: issues.filter(i => RANK[i.severity] >= RANK.medium).map(i => ({ file: i.file_path, line: i.line_start, severity: i.severity, text: `${i.title}. ${i.ai_recommendation || i.description || ''}` })) };
 }
 
