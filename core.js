@@ -10,9 +10,9 @@ const TIMEOUT_MS = 120000;
 
 class GateError extends Error {}
 
-function git(args, cwd) {
+function git(args, cwd, { env, input } = {}) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync('git', args, { cwd, input, env: env ? { ...process.env, ...env } : process.env, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
   } catch (e) {
     throw new GateError(`git ${args[0]} failed: ${String((e && e.stderr) || (e && e.message) || e).trim()}`);
   }
@@ -57,7 +57,8 @@ function changedFiles(base, cwd) {
   } catch (e) {
     throw new GateError(`cannot find where this change left "${base}". Check out the full history (fetch depth 0). ${e.message}`);
   }
-  return parseDiff(git(['-c', 'core.quotepath=off', 'diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', since, 'HEAD', '--'], cwd));
+  // --text: a .gitattributes entry in the change itself could otherwise mark a file as binary and hide its lines.
+  return parseDiff(git(['-c', 'core.quotepath=off', 'diff', '--text', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', since, 'HEAD', '--'], cwd));
 }
 
 function checkHost(raw) {
@@ -147,7 +148,16 @@ async function run({ host, apiKey, gateConfig, gate, base, headSha, strict, cwd,
   const files = changedFiles(base, cwd);
   const head = headSha || git(['rev-parse', 'HEAD'], cwd).trim();
   const data = await decide({ host, apiKey, fetchImpl, body: { gate_config_id: Number(gateConfig), gate, head_sha: head, files, dirty: false } });
-  return { lines: report(data, gate), status: result(data.outcome, strict), outcome: clean(data.outcome) };
+  const found = data.findings || [];
+  const status = result(data.outcome, strict);
+  return {
+    lines: report(data, gate), status, outcome: clean(data.outcome), data, title: 'Aribot security gate',
+    reason: { pass: 'The change is allowed.', warn: 'The change is allowed, with warnings.', fail: `The gate answered: ${clean(data.outcome)}.` }[status],
+    tables: [{ title: 'Findings', head: ['Severity', 'Where', 'Finding', 'Next step'], rows: found.map(f => [f.severity || 'unrated', f.file ? `${f.file}${f.line_start ? `:${f.line_start}` : ''}` : '', f.threat_name || f.message || f.rule_key || 'finding', String(f.guidance || '').split('\n')[0]]) },
+      { title: 'Changed files without a component in the threat model', head: ['File'], rows: (data.unmapped_files || []).map(p => [p]) }],
+    notes: data.reasons || [],
+    marks: found.map(f => ({ file: f.file, line: f.line_start, severity: f.severity || 'medium', text: f.threat_name || f.message || f.rule_key || 'finding' })),
+  };
 }
 
 module.exports = { VERSION, DEFAULT_HOST, GateError, git, call, sleep, parseDiff, changedFiles, checkHost, decide, report, result, run, clean };

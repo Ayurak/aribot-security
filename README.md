@@ -68,7 +68,9 @@ Aribot writes the fix again on the server and applies your approval rules. It op
 
 ## Results
 
-A run fails when a finding reaches your severity limit, when the gate blocks, or when Aribot does not answer. A scan that read nothing also fails. The full result is saved as a JSON report on the build machine; it can contain parts of your code.
+A run fails when a finding reaches your severity limit, when the gate blocks, or when Aribot does not answer. A scan that read nothing also fails. `ai` warns when a use in this repository has no decision yet or is not approved; with `strict` it fails.
+
+Each run writes a report to the run summary, and marks up to ten findings on the lines of code. Anyone who can open the run can read it, so take care in public projects. The full result is saved as a JSON report on the build machine; it can contain parts of your code.
 
 ## Licences
 

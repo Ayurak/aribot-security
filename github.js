@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { clean } = require('./core.js');
 const { run } = require('./platform.js');
+const { markdown, githubMarks } = require('./summary.js');
 
 /** Turns on GitHub's own auto-merge: GitHub merges only after the required reviews and checks pass. */
 function autoMerger(env, token, fetchImpl = fetch) {
@@ -49,14 +50,16 @@ async function main(env = process.env, print = console.log, fetchImpl, wait) {
     if (s.apiKey) print(`::add-mask::${s.apiKey}`);
     const r = await run({ ...s, fetchImpl, wait, autoMerge: s.mergeToken ? autoMerger(env, s.mergeToken, fetchImpl) : undefined });
     r.lines.forEach(l => print(l));
+    githubMarks(r).forEach(l => print(l));
+    if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown(r));
     if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `outcome=${r.outcome}\n`);
     if (env.GITHUB_OUTPUT) for (const [k, v] of Object.entries(r.outputs || {})) fs.appendFileSync(env.GITHUB_OUTPUT, `${k}=${clean(v)}\n`);
     if (r.data && env.RUNNER_TEMP) {
       const f = path.join(env.RUNNER_TEMP, 'aribot-report.json'); fs.writeFileSync(f, JSON.stringify(r.data, null, 2));
       if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `report=${f}\n`);
     }
-    if (r.status === 'warn') print('::warning title=Aribot::Aribot: warn');
-    if (r.status === 'fail') { print(`::error title=Aribot::Aribot: ${r.outcome}`); process.exitCode = 1; }
+    if (r.status === 'warn') print(`::warning title=Aribot::${clean(r.reason || 'Read the notes above: this result needs attention.')}`);
+    if (r.status === 'fail') { print(`::error title=Aribot::${clean(r.reason || r.outcome)}`); process.exitCode = 1; }
   } catch (e) {
     print(`::error title=Aribot::Aribot could not finish: ${clean(e.message)}`);
     process.exitCode = 1;
