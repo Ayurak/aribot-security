@@ -1,0 +1,88 @@
+# Aribot Security for GitHub Actions
+
+Aribot builds a threat model from your code, checks code and cloud against it, finds the AI in use, stops risky changes and opens the fixes as pull requests.
+
+| Command | What it does | What is sent to Aribot |
+|---|---|---|
+| `gate` | Checks a change against your signed security rules | File paths, line numbers, commit number |
+| `model` | Builds a threat model from Terraform, Bicep, CloudFormation, Kubernetes and docker-compose files | A diagram of component types and how they connect |
+| `scan` | Scans the code and traces threats to requirements and code | **Your code**: every tracked file of the checked-out commit |
+| `workbench` | Reads the threats, open risks, requirements and controls of a threat model | The threat model id |
+| `cloud` | Lists your connected AWS, Azure and Google Cloud accounts, or scans one | The account number |
+| `ai` | Finds AI models, services and agents in your code and connected sources | **Your code**, as for `scan` |
+| `heal` | Opens fix pull requests for open threats | The scan and threat ids |
+
+## Set it up
+
+Store your API key as the secret `ARIBOT_API_KEY`, then add:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  aribot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ayurak/aribot-security@v1
+        with:
+          api-key: ${{ secrets.ARIBOT_API_KEY }}
+          command: gate
+          gate-config: 12
+```
+
+Scan the main branch and open fixes:
+
+```yaml
+      - id: code
+        uses: ayurak/aribot-security@v1
+        with:
+          api-key: ${{ secrets.ARIBOT_API_KEY }}
+          command: scan
+          diagram: <threat model id>
+          fail-on: none
+      - uses: ayurak/aribot-security@v1
+        with:
+          api-key: ${{ secrets.ARIBOT_API_KEY }}
+          command: heal
+          scan: ${{ steps.code.outputs.scan }}
+```
+
+## Threat model from code
+
+The build machine reads your infrastructure files and draws the component types. Resource names, values and secrets stay there. Every run creates a new threat model, so run it when the architecture changes and keep the id it returns. Aribot asks a person to confirm any component it does not know.
+
+## Cloud accounts
+
+Connect accounts inside Aribot with its keyless setup. Cloud credentials never go through your pipeline.
+
+If your company enforces agent governance in Aribot, cloud scans are started in Aribot; listing the accounts still works.
+
+## Fixes
+
+Aribot writes the fix again on the server and applies your approval rules. It opens a pull request only when an owner has allowed this for the repository in Aribot, and only on the repository that was scanned. This works for repositories on GitHub and GitLab. Set `auto-merge: true` to turn on GitHub's auto-merge for those fixes: GitHub merges them after your required reviews and checks pass. Aribot never merges by itself.
+
+## Results
+
+A run fails when a finding reaches your severity limit, when the gate blocks, or when Aribot does not answer. A scan that read nothing also fails. The full result is saved as a JSON report on the build machine; it can contain parts of your code.
+
+## Licences
+
+Aribot checks your company's licence before a command sends any path, code or diagram, and the run fails if the licence is missing.
+
+| Command | Licence |
+|---|---|
+| `gate` | Pipeline security |
+| `model`, `workbench` | Threat modeling |
+| `scan`, `ai`, `heal` | Code security |
+| `cloud` | Platform security or pipeline security |
+
+## Before you start
+
+You need an Aribot account and an API key from https://aribot.ayurak.com. Some scans use credit. Check out the full history for the gate. Pull requests from forks do not receive secrets, so the run fails there. Build agents behind a proxy are not supported yet.
+
+Help: support@ayurak.com

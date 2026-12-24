@@ -1,0 +1,69 @@
+name: Aribot Security
+description: Threat models from code, code and cloud scans, traceability, AI discovery, security gates and fix pull requests.
+author: Ayurak
+branding:
+  icon: shield
+  color: orange
+inputs:
+  api-key:
+    description: Aribot API key. Pass it from a secret.
+    required: true
+  command:
+    description: "gate, model, scan, workbench, cloud, ai or heal."
+    required: false
+    default: gate
+  gate-config:
+    description: "gate: the number of the gate configuration in Aribot."
+    required: false
+  base:
+    description: "gate: branch, tag or commit to compare with. Pull requests use their target branch."
+    required: false
+  diagram:
+    description: "scan, workbench, cloud: the id of the threat model."
+    required: false
+  cloud-account:
+    description: "cloud: the number of a connected account. Empty lists the accounts."
+    required: false
+  scan:
+    description: "heal: the scan output of an earlier scan."
+    required: false
+  max-fixes:
+    description: "heal: most fixes to open, 1 to 5."
+    required: false
+    default: '1'
+  auto-merge:
+    description: "heal: true turns on GitHub auto-merge for the fixes. GitHub waits for your required reviews and checks."
+    required: false
+    default: 'false'
+  github-token:
+    description: "heal with auto-merge: a token with contents and pull-requests write."
+    required: false
+  fail-on:
+    description: "Severity limit: critical, high, medium, low or none."
+    required: false
+  strict:
+    description: "gate, ai: true fails on warnings."
+    required: false
+    default: 'false'
+  timeout-minutes:
+    description: Minutes to wait for Aribot to finish.
+    required: false
+    default: '30'
+  host:
+    description: Your Aribot address.
+    required: false
+    default: https://aribot.ayurak.com
+outputs:
+  outcome:
+    description: The result of the command.
+  diagram:
+    description: Threat model id.
+  scan:
+    description: Scan id.
+  report:
+    description: Path of the JSON report.
+  pull-requests:
+    description: Numbers of the fix pull requests.
+runs:
+  using: node24
+  main: github.js
