@@ -1,5 +1,5 @@
 name: Aribot Security
-description: Threat models from code, code and cloud scans, traceability, AI discovery, security gates and fix pull requests.
+description: Build a threat model from your code, scan code and cloud, find the AI in use, gate risky changes and open fix pull requests.
 author: Ayurak
 branding:
   icon: shield
