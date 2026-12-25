@@ -6,11 +6,11 @@ Aribot builds a threat model from your code, checks code and cloud against it, f
 |---|---|---|
 | `gate` | Checks a change against your signed security rules | File paths, line numbers, commit number |
 | `model` | Builds a threat model from Terraform, Bicep, CloudFormation, Kubernetes and docker-compose files | A diagram of component types and how they connect |
-| `scan` | Scans the code and traces threats to requirements and code | **Your code**: every tracked file of the checked-out commit |
+| `scan` | Scans the code and traces threats to requirements and code | **Your code**: the tracked files of the checked-out commit, without images, video, fonts, programs, packed files and installed packages |
 | `workbench` | Reads the threats, open risks, requirements and controls of a threat model | The threat model id |
 | `cloud` | Lists your connected AWS, Azure and Google Cloud accounts, or scans one | The account number |
 | `ai` | Finds AI models, services and agents in your code and connected sources | **Your code**, as for `scan` |
-| `heal` | Opens fix pull requests for open threats | The scan and threat ids |
+| `heal` | Opens fix pull requests for open threats | The scan and threat ids, and the branch name |
 
 ## Set it up
 
@@ -64,7 +64,7 @@ If your company enforces agent governance in Aribot, cloud scans are started in 
 
 ## Fixes
 
-Aribot writes the fix again on the server and applies your approval rules. It opens a pull request only when an owner has allowed this for the repository in Aribot, and only on the repository that was scanned. This works for repositories on GitHub and GitLab. Set `auto-merge: true` to turn on GitHub's auto-merge for those fixes: GitHub merges them after your required reviews and checks pass. Aribot never merges by itself.
+Aribot writes the fix again on the server and applies your approval rules. It opens a pull request only when an owner has allowed this for the repository in Aribot, and only on the repository and branch that were scanned. If a file on that branch is no longer the version that was scanned, nothing is pushed: scan again first. This works for repositories on GitHub and GitLab. Set `auto-merge: true` to turn on GitHub's auto-merge for those fixes: GitHub merges them after your required reviews and checks pass. Aribot never merges by itself.
 
 ## Results
 

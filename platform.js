@@ -100,7 +100,9 @@ const sameRepo = u => String(u || '').trim().toLowerCase().replace(/^git@([^:]+)
  * The tracked files of the checked-out commit: untracked files and local secrets stay behind.
  * git leaves out what .gitattributes marks export-ignore, so a change could hide its own file from the
  * scan. The archive is therefore made from a copy of the tree without .gitattributes, in a temporary index.
+ * Files Aribot never reads (images, video, fonts, programs, packed files, installed packages) are left out.
  */
+const UNREAD = /\.(png|jpe?g|gif|bmp|tiff|ico|svg|webp|avif|heic|psd|mp4|avi|mov|mkv|webm|mp3|wav|ogg|flac|m4a|exe|dll|so|dylib|bin|pdf|docx?|xlsx?|pptx?|woff2?|ttf|eot|otf|pyc|class|o|obj|zip|gz|tgz|bz2|xz|7z|rar|jar|war)$|(^|\/)(node_modules|__pycache__|\.svn|vendor|dist|build|\.next)\//i;
 async function archive(cwd) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aribot-'));
   try {
@@ -108,9 +110,9 @@ async function archive(cwd) {
     const objects = path.resolve(cwd, git(['rev-parse', '--git-path', 'objects'], cwd).trim());
     const env = { GIT_INDEX_FILE: path.join(tmp, 'index'), GIT_OBJECT_DIRECTORY: path.join(tmp, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
     git(['read-tree', 'HEAD'], cwd, { env });
-    const attrs = git(['ls-files', '-z', '--full-name', ':/'], cwd, { env }).split('\0').filter(f => /(^|\/)\.gitattributes$/i.test(f));
+    const drop = git(['ls-files', '-z', '--full-name', ':/'], cwd, { env }).split('\0').filter(f => /(^|\/)\.gitattributes$/i.test(f) || UNREAD.test(f));
     const top = git(['rev-parse', '--show-toplevel'], cwd).trim();
-    if (attrs.length) git(['update-index', '--force-remove', '-z', '--stdin'], top, { env, input: `${attrs.join('\0')}\0` });
+    if (drop.length) git(['update-index', '--force-remove', '-z', '--stdin'], top, { env, input: `${drop.join('\0')}\0` });
     const tree = git(['write-tree', '--missing-ok'], top, { env }).trim();
     return await new Promise((ok, no) => execFile('git', ['archive', '--format=tar.gz', tree], { cwd, env: { ...process.env, ...env }, encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 },
       (e, out) => (e ? no(new GateError(`git archive failed: ${String(e.message).trim()}`)) : ok(out))));
@@ -119,7 +121,7 @@ async function archive(cwd) {
 
 async function uploadCode(o, body) {
   const tar = await archive(o.cwd);
-  if (tar.length > 100 * 1024 * 1024) throw new GateError('the code archive is over 100 MB. Connect the repository in Aribot and scan it there.');
+  if (tar.length > 100 * 1024 * 1024) throw new GateError('the code is over 100 MB, without images, video and packages. Connect the repository in Aribot and scan it there.');
   const scan = await call(o, 'POST', `${CR}/scans/`, { json: body });
   const scanId = id(scan.id, 'the new scan');
   const form = new FormData(); form.append('files', new Blob([tar]), 'code.tar.gz');
@@ -239,17 +241,23 @@ async function ownScan(o, scanId) {
   if (!o.repoUrl || sameRepo(repo.url) !== sameRepo(o.repoUrl)) throw new GateError('this scan belongs to another repository, so no fix is opened');
 }
 
+/** The branch of the checked-out code. A build of a pull request has no branch checked out, so its wrapper names it. */
+function branchOf(o) {
+  if (o.branch) return o.branch;
+  try { return git(['symbolic-ref', '--short', '-q', 'HEAD'], o.cwd).trim(); } catch { return ''; }
+}
+
 /** Opens fix pull requests. Aribot applies the company's approval rules and the repository's consent. */
 async function heal(o) {
   const scanId = id(o.scan, 'scan'); const level = threshold(!o.failOn || o.failOn === 'none' ? 'high' : o.failOn);
   const max = Math.min(Math.max(Number(o.maxFixes) || 1, 1), 5);
-  await ownScan(o, scanId);
+  await ownScan(o, scanId); const branch = branchOf(o);
   const t = await call(o, 'GET', `${CR}/scans/${scanId}/traceability/`);
   const rows = (t.rows || []).filter(r => r.verification && r.verification.source === 'code' && ['not_mitigated', 'partially_mitigated'].includes(r.verification.status) && RANK[r.threat.severity] >= RANK[level])
     .sort((a, b) => RANK[b.threat.severity] - RANK[a.threat.severity]).slice(0, max);
   const lines = [`Fixes to try: ${rows.length} (limit ${max})`]; const prs = [];
   for (const r of rows) {
-    const f = await call(o, 'POST', `${CR}/scans/${scanId}/threats/${encodeURIComponent(r.threat.id)}/open-pr/`, { json: {}, timeoutMs: 300000 });
+    const f = await call(o, 'POST', `${CR}/scans/${scanId}/threats/${encodeURIComponent(r.threat.id)}/open-pr/`, { json: branch ? { branch } : {}, timeoutMs: 300000 });
     if (f.status === 'pr_created') { prs.push({ number: f.pr_number, url: f.pr_url }); lines.push(clean(`  ${r.threat.code}: pull request ${f.pr_url}`)); } else lines.push(clean(`  ${r.threat.code}: ${f.status}. ${f.message || ''}`));
   }
   if (prs.length && o.autoMerge) for (const p of prs) lines.push(clean(`  #${p.number}: ${await o.autoMerge(p)}`));

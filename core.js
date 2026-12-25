@@ -4,7 +4,7 @@
 // No dependencies. Same rules as the aribot CLI (cli.py: parse_unified_diff, changed_files, check).
 const { execFileSync } = require('node:child_process');
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.2';
 const DEFAULT_HOST = 'https://aribot.ayurak.com';
 const TIMEOUT_MS = 120000;
 

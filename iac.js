@@ -28,7 +28,7 @@ const camel = s => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 
 function tfLabel(type, block = '') {
   if (type === 'aws_db_instance' || type === 'aws_rds_cluster') {
-    const e = (/^\s*engine\s*=\s*"([a-z]+)/m.exec(block) || [])[1];
+    const e = (/^[ \t]*engine[ \t]*=[ \t]*"([a-z]+)/m.exec(block) || [])[1];
     if (RDS[e]) return RDS[e];
   }
   if (Object.hasOwn(CATALOGUE, type)) return CATALOGUE[type];
@@ -38,7 +38,7 @@ function tfLabel(type, block = '') {
 
 /** Terraform: resource types, and an edge wherever one resource's block refers to another. */
 function terraform(text, add, link) {
-  const re = /^\s*resource\s+"([a-z0-9_]+)"\s+"[^"]+"\s*\{/gim;
+  const re = /^[ \t]*resource[ \t]+"([a-z0-9_]+)"[ \t]+"[^"\n]+"\s*\{/gim;
   const found = [];
   for (let m; (m = re.exec(text));) found.push([m.index, m[1]]);
   const blockOf = i => text.slice(found[i][0], i + 1 < found.length ? found[i + 1][0] : undefined);
@@ -71,18 +71,65 @@ function yaml(text, name, add, link) {
     for (const [a, b] of deps) if (label[a] && label[b]) link(label[a], label[b]);
     return;
   }
-  if (/^apiVersion:/m.test(text)) for (const m of text.matchAll(/^kind:\s*["']?(\w+)/gm)) add(`Kubernetes ${camel(m[1])}`);
+  if (/^apiVersion:/m.test(text)) for (const m of text.matchAll(/^kind:\s*["']?(\w+)/gm)) add(kube(m[1]));
   cloudformation(text, add);
+}
+
+const kube = kind => `Kubernetes ${camel(kind)}`;
+const WORKLOADS = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'Job', 'CronJob', 'Pod', 'Rollout']);
+// What a manifest refers to by key. Only the kind is kept, never the name behind it.
+const REFERS = [[/\b(?:configMapRef|configMapKeyRef|configMap):/, 'ConfigMap'], [/\b(?:secretRef|secretKeyRef|secretName|imagePullSecrets):/, 'Secret'], [/\b(?:claimName|volumeClaimTemplates):/, 'PersistentVolumeClaim'],
+  [/\bserviceAccountName:/, 'ServiceAccount'], [/\bsecretProviderClass:/, 'SecretProviderClass'], [/\bstorageClassName:/, 'StorageClass']];
+/** The key: value pairs directly under each `key:`, in block or { inline } form. Line by line: a scanned file must not be able to stall this. */
+function pairs(doc, key) {
+  const out = []; const lines = doc.split('\n'); const head = new RegExp(`^( *)(?:- )?(?:${key}):(?: *| *(\\{.*\\}))(?: #.*)?$`); const indent = l => l.length - l.trimStart().length;
+  lines.forEach((l, i) => {
+    const m = head.exec(l); if (!m) return;
+    const got = new Map(); const put = s => { const p = /^(?:- )?["']?([\w./-]+)["']?:\s*["']?([\w.-]+)["']?(?:\s+#.*)?$/.exec(s.trim()); if (p && !got.has(p[1])) got.set(p[1], p[2]); };
+    if (m[2]) m[2].slice(1, -1).split(',').forEach(put);
+    else for (let j = i + 1; j < lines.length && (!lines[j].trim() || indent(lines[j]) > m[1].length); j++) put(lines[j]);
+    if (got.size) out.push(got);
+  });
+  return out;
+}
+function metaName(doc) {
+  const lines = doc.split('\n'); const i = lines.findIndex(l => /^metadata:/.test(l)); if (i < 0) return '';
+  const inline = /[{,]\s*name:\s*["']?([\w.-]+)/.exec(lines[i]); if (inline) return inline[1];
+  for (let j = i + 1; j < lines.length && !/^\S/.test(lines[j]); j++) { const m = /^ {2,4}name:\s*["']?([\w.-]+)/.exec(lines[j]); if (m) return m[1]; }
+  return '';
+}
+/** Kubernetes manifests, read together: a Service and the workload behind it are often in different files. */
+function kubernetes(texts, link) {
+  // No manifest needs lines this long; without them every pattern below has little to work on.
+  const docs = texts.flatMap(x => x.split('\n').map(l => l.trimEnd()).filter(l => l.length <= 500).join('\n').split(/^---.*$/m))
+    .map(doc => ({ doc, kind: (/^kind:\s*["']?(\w+)/m.exec(doc) || [])[1] })).filter(d => d.kind && d.kind !== 'CustomResourceDefinition');
+  for (const d of docs) if (d.kind === 'Service' || d.kind === 'ConfigMap') d.name = metaName(d.doc);
+  const services = docs.filter(d => d.kind === 'Service'); const work = docs.filter(d => WORKLOADS.has(d.kind));
+  const names = new Set(services.map(d => d.name).filter(Boolean)); const configs = new Map(docs.filter(d => d.kind === 'ConfigMap' && d.name).map(d => [d.name, d.doc]));
+  for (const w of work) w.labels = pairs(w.doc.slice(Math.max(w.doc.search(/^ +template:/m), 0)), 'labels');
+  for (const s of services) for (const sel of pairs(s.doc, 'selector')) for (const w of work) if (w.labels.some(l => [...sel].every(([k, v]) => l.get(k) === v))) link(kube('Service'), kube(w.kind));
+  for (const { doc, kind } of docs) {
+    if (kind === 'ConfigMap' || kind === 'Secret') continue; // Their data can hold any text.
+    for (const [re, to] of REFERS) if (re.test(doc)) link(kube(kind), kube(to));
+    if (kind === 'Ingress' && /\b(?:service|serviceName):/.test(doc) || /\bbackendRefs:/.test(doc)) link(kube(kind), kube('Service'));
+    if (/\bparentRefs:/.test(doc)) link(kube(kind), kube('Gateway'));
+    for (const ref of pairs(doc, 'scaleTargetRef|roleRef|issuerRef|targetRef')) if (ref.get('kind')) link(kube(kind), kube(ref.get('kind')));
+    if (/^subjects:/m.test(doc)) for (const m of doc.slice(doc.search(/^subjects:/m)).matchAll(/^ *(?:- )?kind:\s*["']?(ServiceAccount)\b/gm)) link(kube(kind), kube(m[1]));
+    if (!WORKLOADS.has(kind)) continue;
+    // A workload calls a Service when its settings, or a config map it reads, hold that Service's address.
+    const read = [...new Set(pairs(doc, 'configMapRef|configMapKeyRef|configMap').map(m => m.get('name')))].map(n => configs.get(n) || '');
+    for (const t of [doc, ...read]) for (const m of t.matchAll(/(?:\/\/(?:[^\s/@"']*@)?|:\s*["']?|[=,]\s*)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?=(?:\.[a-z0-9-]+(?:\.svc[\w.]*)?)?(?::\d{2,5}\b|\/)|\.[a-z0-9-]+\.svc\b)/g)) if (names.has(m[1])) link(kube(kind), kube('Service'));
+  }
 }
 function cloudformation(text, add) {
   for (const m of text.matchAll(/["']?Type["']?\s*:\s*["']?AWS::(\w+)::(\w+)/g)) add(tfLabel(`aws_${m[1]}_${camel(m[2]).replace(/ /g, '_')}`.toLowerCase()));
 }
 function bicep(text, add) {
-  for (const m of text.matchAll(/^\s*resource\s+\w+\s+'Microsoft\.([\w.]+)\/([\w/]+)@/gm)) { const n = m[2].split('/').pop().replace(/s$/, ''); add(`${camel(n[0].toUpperCase() + n.slice(1))} (AZURE)`); };
+  for (const m of text.matchAll(/^[ \t]*resource[ \t]+\w+[ \t]+'Microsoft\.([\w.]+)\/([\w/]+)@/gm)) { const n = m[2].split('/').pop().replace(/s$/, ''); add(`${camel(n[0].toUpperCase() + n.slice(1))} (AZURE)`); };
 }
 
 function readCode(cwd) {
-  const nodes = new Map(); const edges = new Set(); let files = 0;
+  const nodes = new Map(); const edges = new Set(); const manifests = []; let files = 0;
   const add = l => { nodes.set(l, (nodes.get(l) || 0) + 1); };
   const link = (a, b) => { if (a !== b) edges.add(JSON.stringify([a, b])); };
   for (const f of git(['ls-files', '-z'], cwd).split('\0')) {
@@ -94,10 +141,11 @@ function readCode(cwd) {
     const text = fs.readFileSync(full, 'utf8'); const before = nodes.size + edges.size + [...nodes.values()].reduce((a, b) => a + b, 0);
     if (/\.tf$/i.test(f)) terraform(text, add, link);
     else if (/\.bicep$/i.test(f)) bicep(text, add);
-    else if (/\.ya?ml$/i.test(f)) yaml(text, f, add, link);
+    else if (/\.ya?ml$/i.test(f)) { yaml(text, f, add, link); if (/^apiVersion:/m.test(text)) manifests.push(text); }
     else cloudformation(text, add);
     if (nodes.size + edges.size + [...nodes.values()].reduce((a, b) => a + b, 0) > before) files++;
   }
+  kubernetes(manifests, link);
   const e = [...edges].map(x => JSON.parse(x)).filter(([a, b]) => nodes.has(a) && nodes.has(b));
   return { nodes: [...nodes.keys()], edges: e, files, resources: [...nodes.values()].reduce((a, b) => a + b, 0) };
 }

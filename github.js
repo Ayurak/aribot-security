@@ -37,6 +37,8 @@ function settings(env, event) {
     base: input('base') || (pr ? `origin/${pr.base.ref}` : before),
     gate: pr ? 'pull_request' : 'build',
     headSha: pr ? pr.head.sha : env.GITHUB_SHA,
+    // A fork's branch is not in this repository.
+    branch: pr ? (pr.head.repo && pr.base.repo && pr.head.repo.full_name === pr.base.repo.full_name ? pr.head.ref : '') : env.GITHUB_REF_TYPE === 'branch' ? env.GITHUB_REF_NAME : '',
     strict: input('strict').toLowerCase() === 'true',
     cwd: env.GITHUB_WORKSPACE || process.cwd(),
   };
