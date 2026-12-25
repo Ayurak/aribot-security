@@ -32,7 +32,7 @@ inputs:
     required: false
     default: '1'
   auto-merge:
-    description: "heal: true turns on GitHub auto-merge for the fixes. GitHub waits for your required reviews and checks."
+    description: "heal: true turns on GitHub auto-merge for the fixes. Only on branches that require a review."
     required: false
     default: 'false'
   github-token:
@@ -43,6 +43,10 @@ inputs:
     required: false
   strict:
     description: "gate, ai: true fails on warnings."
+    required: false
+    default: 'false'
+  public-details:
+    description: "true shows the findings in the runs of a public repository. Anyone can read those runs."
     required: false
     default: 'false'
   timeout-minutes:

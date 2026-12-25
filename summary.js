@@ -34,4 +34,14 @@ const azureMarks = r => marks(r).slice(0, 10).map(m => {
   const p = s => clean(s).replace(/%/g, '%AZP25').replace(/;/g, '%3B').replace(/]/g, '%5D');
   return `##vso[task.logissue type=${serious(m) ? 'error' : 'warning'};sourcepath=${p(m.file)};linenumber=${Number(m.line) || 1}]${clean(`${m.severity}: ${m.text}`).replace(/%/g, '%AZP25')}`;
 });
-module.exports = { markdown, githubMarks, azureMarks };
+/**
+ * The report for a run that anyone can read: the result, without what was found or where.
+ * model shows component counts and heal shows its public pull requests, so both stay as they are.
+ */
+const OPEN_COMMANDS = ['modelled', 'fixes_opened', 'no_fix_opened'];
+function discreet(r) {
+  if (OPEN_COMMANDS.includes(r.outcome)) return r;
+  const why = 'Anyone can read this run, so the findings are not shown here. Open Aribot for the details, or set public-details to true.';
+  return { ...r, lines: [`${r.title || 'Aribot'}: ${RESULT[r.status] || 'Failed'}`, why], tables: [], marks: [], notes: [why] };
+}
+module.exports = { discreet, markdown, githubMarks, azureMarks };

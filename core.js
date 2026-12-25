@@ -4,7 +4,7 @@
 // No dependencies. Same rules as the aribot CLI (cli.py: parse_unified_diff, changed_files, check).
 const { execFileSync } = require('node:child_process');
 
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const DEFAULT_HOST = 'https://aribot.ayurak.com';
 const TIMEOUT_MS = 120000;
 
@@ -22,7 +22,8 @@ function parseDiff(diff) {
   const files = [];
   let cur = null;
   let header = false;
-  const drop = () => { const i = files.indexOf(cur); if (i >= 0) files.splice(i, 1); cur = null; };
+  // A deleted file, and the old path of a renamed one, go as the whole file (no line ranges): the
+  // server reads an empty list as every line, so removing code is checked like changing it.
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git ')) {
       header = true;
@@ -30,23 +31,28 @@ function parseDiff(diff) {
       cur = m ? { path: m[2], changed_lines: [] } : null;
       if (cur) files.push(cur);
     } else if (header && line.startsWith('deleted file mode')) {
-      if (cur) drop();
+      if (cur) cur.deleted = true;
+    } else if (header && line.startsWith('rename from ')) {
+      let from = line.slice(12).replace(/[\t\r]+$/, '');
+      if (from.startsWith('"') && from.endsWith('"')) from = from.slice(1, -1);
+      if (from) files.push({ path: from, changed_lines: [], deleted: true });
     } else if (header && line.startsWith('+++ ')) {
       let t = line.slice(4).replace(/[\t\r]+$/, '');
       if (t.startsWith('"') && t.endsWith('"')) t = t.slice(1, -1);
-      if (t === '/dev/null') { if (cur) drop(); continue; }
+      if (t === '/dev/null') { if (cur) cur.deleted = true; continue; }
       const path = t.startsWith('b/') ? t.slice(2) : t;
       if (cur) cur.path = path; else { cur = { path, changed_lines: [] }; files.push(cur); }
     } else if (line.startsWith('@@')) {
       header = false;
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (!cur || !m) continue;
+      if (!cur || !m || cur.deleted) continue;
       const start = Math.max(Number(m[1]), 1);
       const count = m[2] === undefined ? 1 : Number(m[2]);
       cur.changed_lines.push([start, count <= 0 ? start : start + count - 1]);
     }
   }
-  return files.filter(f => f.path);
+  const seen = new Set();
+  return files.filter(f => f.path && !seen.has(f.path) && seen.add(f.path)).map(f => ({ path: f.path, changed_lines: f.changed_lines }));
 }
 
 function changedFiles(base, cwd) {
@@ -143,10 +149,22 @@ function result(outcome, strict) {
   return 'fail';
 }
 
+/** The commit to report. A given commit must be the checked-out one, or the PR head of a checked-out merge commit;
+ * otherwise the files sent would not be the change being judged (pull_request_target, or a checkout of main). */
+function checkedOut(headSha, cwd) {
+  const here = git(['rev-parse', 'HEAD'], cwd).trim().toLowerCase();
+  const want = String(headSha || '').trim().toLowerCase();
+  if (!want || want === here) return here;
+  let second = '';
+  try { second = git(['rev-parse', '-q', '--verify', 'HEAD^2'], cwd).trim().toLowerCase(); } catch { /* not a merge commit */ }
+  if (want === second) return want;
+  throw new GateError(`the checked-out code (${here.slice(0, 12)}) is not the change being checked (${clean(want).slice(0, 12)}). Check out the pull request's code, then run the gate again.`);
+}
+
 async function run({ host, apiKey, gateConfig, gate, base, headSha, strict, cwd, fetchImpl }) {
   if (!/^[1-9]\d*$/.test(String(gateConfig || '').trim())) throw new GateError('the gate configuration must be its number in Aribot');
   const files = changedFiles(base, cwd);
-  const head = headSha || git(['rev-parse', 'HEAD'], cwd).trim();
+  const head = checkedOut(headSha, cwd);
   const data = await decide({ host, apiKey, fetchImpl, body: { gate_config_id: Number(gateConfig), gate, head_sha: head, files, dirty: false } });
   const found = data.findings || [];
   const status = result(data.outcome, strict);
@@ -160,4 +178,4 @@ async function run({ host, apiKey, gateConfig, gate, base, headSha, strict, cwd,
   };
 }
 
-module.exports = { VERSION, DEFAULT_HOST, GateError, git, call, sleep, parseDiff, changedFiles, checkHost, decide, report, result, run, clean };
+module.exports = { VERSION, DEFAULT_HOST, GateError, git, call, sleep, parseDiff, changedFiles, checkedOut, checkHost, decide, report, result, run, clean };

@@ -35,6 +35,8 @@ jobs:
           gate-config: 12
 ```
 
+The gate checks the code that is checked out. If that is not the pull request's commit (for example a `pull_request_target` workflow, or a checkout of `main`), the gate stops with an error. Deleted files and the old paths of renamed files count as changed in full.
+
 Scan the main branch and open fixes:
 
 ```yaml
@@ -64,13 +66,13 @@ If your company enforces agent governance in Aribot, cloud scans are started in 
 
 ## Fixes
 
-Aribot writes the fix again on the server and applies your approval rules. It opens a pull request only when an owner has allowed this for the repository in Aribot, and only on the repository and branch that were scanned. If a file on that branch is no longer the version that was scanned, nothing is pushed: scan again first. This works for repositories on GitHub and GitLab. Set `auto-merge: true` to turn on GitHub's auto-merge for those fixes: GitHub merges them after your required reviews and checks pass. Aribot never merges by itself.
+Aribot writes the fix again on the server and applies your approval rules. It opens a pull request only when an owner has allowed this for the repository in Aribot, and only on the repository and branch that were scanned. If a file on that branch is no longer the version that was scanned, nothing is pushed: scan again first. This works for repositories on GitHub and GitLab. Set `auto-merge: true` to turn on GitHub's auto-merge for those fixes: GitHub merges them after your required reviews and checks pass. Aribot turns it on only when the branch requires a review, so no fix is merged unread. Aribot never merges by itself.
 
 ## Results
 
-A run fails when a finding reaches your severity limit, when the gate blocks, or when Aribot does not answer. A scan that read nothing also fails. `ai` warns when a use in this repository has no decision yet or is not approved; with `strict` it fails.
+A run fails when a finding reaches your severity limit, when the gate blocks, or when Aribot does not answer. A scan that read nothing also fails. When you set a severity limit, a scan also fails if threats at that level could not be checked. `ai` warns when a use in this repository has no decision yet or is not approved; with `strict` it fails.
 
-Each run writes a report to the run summary, and marks up to ten findings on the lines of code. Anyone who can open the run can read it, so take care in public projects. The full result is saved as a JSON report on the build machine; it can contain parts of your code.
+Each run writes a report to the run summary, and marks up to ten findings on the lines of code. In a public repository anyone can read a run, so there it shows the result without the findings; set `public-details: true` to show them. The full result is saved as a JSON report on the build machine; it can contain parts of your code.
 
 ## Licences
 
