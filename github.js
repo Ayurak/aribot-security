@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { clean } = require('./core.js');
 const { run } = require('./platform.js');
-const { markdown, githubMarks, discreet } = require('./summary.js');
+const { markdown, githubMarks, discreet, unfinished } = require('./summary.js');
 
 /**
  * Turns on GitHub's own auto-merge, only when GitHub says this pull request needs a review first.
@@ -81,6 +81,7 @@ async function main(env = process.env, print = console.log, fetchImpl, wait) {
     if (r.status === 'fail') { print(`::error title=Aribot::${clean(r.reason || r.outcome)}`); process.exitCode = 1; }
   } catch (e) {
     print(`::error title=Aribot::Aribot could not finish: ${clean(e.message)}`);
+    try { if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown(unfinished(env.INPUT_COMMAND, e.message))); } catch { /* the reason is in the log */ }
     process.exitCode = 1;
   }
 }

@@ -5,7 +5,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { GateError, call: send, sleep, git, clean, run: gateRun } = require('./core.js');
+const { GateError, call: send, sleep, git, clean, label, run: gateRun } = require('./core.js');
 const { readCode, drawio } = require('./iac.js');
 
 const CR = '/v2/code-review';
@@ -41,7 +41,13 @@ function threshold(v) {
 }
 const over = (by, level) => level !== 'none' && LEVELS.some(l => RANK[l] >= RANK[level] && Number((by || {})[l]) > 0);
 
-const limit = (hit, level, what) => (hit ? `There are ${what} at or above ${level}.` : '');
+/** For example: "4 critical and 7 high findings reach your limit (high)." */
+const limit = (by, level, what) => {
+  if (!over(by, level)) return '';
+  const n = LEVELS.filter(l => RANK[l] >= RANK[level] && Number(by[l]) > 0).map(l => `${Number(by[l])} ${l}`);
+  const one = n.length === 1 && /^1 /.test(n[0]);
+  return `${n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0]} ${one ? what.replace(/s$/, '') : what} ${one ? 'reaches' : 'reach'} your limit (${level}).`;
+};
 
 async function poll(o, get, state, every = 10000) {
   const end = Date.now() + (Number(o.timeoutMinutes) || 30) * 60000;
@@ -86,12 +92,12 @@ async function model(o) {
   // Zero components means nothing was modelled. Zero threats must never read as a safe design.
   if (!Number((w.d.diagram_summary || {}).components_total)) throw new GateError(`Aribot could not read the diagram, so there is no threat model yet. Open ${link(o, diagram)} for the reason.`);
   const none = !Number(w.t.total); if (!none) counted(w.t);
-  const read = `Threat model from code: ${found.resources} resources in ${found.files} files, ${found.nodes.length} component types, ${found.edges.length} connections`;
+  const read = `Threat model from code: ${found.resources} ${found.resources === 1 ? 'resource' : 'resources'} in ${found.files} ${found.files === 1 ? 'file' : 'files'}, ${found.nodes.length} component types, ${found.edges.length} connections`;
   const wait = 'No threats are listed yet. A person has to confirm the component types in Aribot first.';
   const some = 'Some components need a person to confirm their type in Aribot before their threats appear.';
   const lines = [read, ...(none ? [wait] : w.lines), `Open it: ${link(o, diagram)}`];
   if (review && !none) lines.push(some);
-  return { lines, status: review || none ? 'warn' : 'pass', outcome: 'modelled', outputs: { diagram }, data: w.d, title: 'Aribot threat model from code', word: review || none ? '' : 'Created',
+  return { lines, status: review || none ? 'warn' : 'pass', outcome: 'modelled', outputs: { diagram }, data: w.d, title: 'Aribot Threat Modeling from code', word: review || none ? '' : 'Created',
     tables: none ? [] : w.tables, notes: [read, ...(none ? [wait] : w.notes), ...(review && !none ? [some] : [])], link: link(o, diagram) };
 }
 
@@ -99,7 +105,7 @@ async function workbench(o) {
   const diagram = id(o.diagram, 'diagram'); const w = await workbenchLines(o, diagram); counted(w.t);
   const unrated = Number(w.t.open_by_severity.unknown) || 0;
   if (unrated) { const m = `${unrated} open threats have no severity yet, so no limit applies to them.`; w.lines.push(m); w.notes.push(m); }
-  return { lines: ['Threat workbench', ...w.lines, `Open it: ${link(o, diagram)}`], status: over(w.t.open_by_severity, threshold(o.failOn)) ? 'fail' : unrated ? 'warn' : 'pass', outcome: 'read', outputs: { diagram }, data: w.d, title: 'Aribot threat workbench', word: threshold(o.failOn) === 'none' ? 'Read' : '', reason: limit(over(w.t.open_by_severity, threshold(o.failOn)), threshold(o.failOn), 'open threats'), tables: w.tables, notes: w.notes, link: link(o, diagram) };
+  return { lines: ['Threat workbench', ...w.lines, `Open it: ${link(o, diagram)}`], status: over(w.t.open_by_severity, threshold(o.failOn)) ? 'fail' : unrated ? 'warn' : 'pass', outcome: 'read', outputs: { diagram }, data: w.d, title: 'Aribot Threat Workbench', word: threshold(o.failOn) === 'none' ? 'Read' : '', reason: limit(w.t.open_by_severity, threshold(o.failOn), 'open threats'), tables: w.tables, notes: w.notes, link: link(o, diagram) };
 }
 
 const sameRepo = u => String(u || '').trim().toLowerCase().replace(/^git@([^:]+):/, 'https://$1/').replace(/^https?:\/\/([^@/]*@)?/, '').replace(/(\.git)?\/*$/, '');
@@ -109,15 +115,20 @@ const sameRepo = u => String(u || '').trim().toLowerCase().replace(/^git@([^:]+)
  * scan. The archive is therefore made from a copy of the tree without .gitattributes, in a temporary index.
  * Files Aribot never reads (images, video, fonts, programs, packed files, installed packages) are left out.
  */
-const UNREAD = /\.(png|jpe?g|gif|bmp|tiff|ico|svg|webp|avif|heic|psd|mp4|avi|mov|mkv|webm|mp3|wav|ogg|flac|m4a|exe|dll|so|dylib|bin|pdf|docx?|xlsx?|pptx?|woff2?|ttf|eot|otf|pyc|class|o|obj|zip|gz|tgz|bz2|xz|7z|rar|jar|war)$|(^|\/)(node_modules|__pycache__|\.svn|vendor|dist|build|\.next)\//i;
-async function archive(cwd) {
+const UNREAD = /\.(png|jpe?g|gif|bmp|tiff|ico|svg|webp|avif|heic|psd|mp4|avi|mov|mkv|webm|mp3|wav|ogg|flac|m4a|exe|dll|so|dylib|bin|pdf|docx?|xlsx?|pptx?|woff2?|ttf|eot|otf|pyc|class|o|obj|zip|gz|tgz|bz2|xz|7z|rar|jar|war)$|(^|\/)(node_modules|__pycache__|\.svn|dist|build|\.next)\//i;
+/** Keys and credentials that were committed: they stay on the build machine, and the report says how many. */
+const SECRET = /(^|\/)(id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|[^/]*service[-_]?account[^/]*\.json|\.netrc|\.npmrc|\.pypirc|\.htpasswd|\.git-credentials|\.env(\.(?!example$|sample$|template$)[^/]*)?|[^/]*\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|tfstate|tfstate\.backup))$/i;
+const withheld = n => (n ? `${n} ${n === 1 ? 'file looks' : 'files look'} like a key or credential (for example .pem, .key or .env). ${n === 1 ? 'It was' : 'They were'} not sent to Aribot or scanned. Remove keys from the repository and replace them.` : '');
+async function archive(cwd, seen = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aribot-'));
   try {
     fs.mkdirSync(path.join(tmp, 'objects'));
     const objects = path.resolve(cwd, git(['rev-parse', '--git-path', 'objects'], cwd).trim());
     const env = { GIT_INDEX_FILE: path.join(tmp, 'index'), GIT_OBJECT_DIRECTORY: path.join(tmp, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
     git(['read-tree', 'HEAD'], cwd, { env });
-    const drop = git(['ls-files', '-z', '--full-name', ':/'], cwd, { env }).split('\0').filter(f => /(^|\/)\.gitattributes$/i.test(f) || UNREAD.test(f));
+    const all = git(['ls-files', '-z', '--full-name', ':/'], cwd, { env }).split('\0').filter(Boolean);
+    const secrets = all.filter(f => SECRET.test(f) && !UNREAD.test(f)); seen.withheld = secrets.length;
+    const drop = [...new Set([...secrets, ...all.filter(f => /(^|\/)\.gitattributes$/i.test(f) || UNREAD.test(f))])];
     const top = git(['rev-parse', '--show-toplevel'], cwd).trim();
     if (drop.length) git(['update-index', '--force-remove', '-z', '--stdin'], top, { env, input: `${drop.join('\0')}\0` });
     const tree = git(['write-tree', '--missing-ok'], top, { env }).trim();
@@ -127,7 +138,7 @@ async function archive(cwd) {
 }
 
 async function uploadCode(o, body) {
-  const tar = await archive(o.cwd);
+  const seen = {}; const tar = await archive(o.cwd, seen); o.withheld = withheld(seen.withheld);
   if (tar.length > 100 * 1024 * 1024) throw new GateError('the code is over 100 MB, without images, video and packages. Connect the repository in Aribot and scan it there.');
   const scan = await call(o, 'POST', `${CR}/scans/`, { json: body });
   const scanId = id(scan.id, 'the new scan');
@@ -154,7 +165,12 @@ async function traced(o, scanId) {
   return { t, finished, worst, open: rows.filter(r => ['not_mitigated', 'partially_mitigated'].includes(r.verification.status)).sort((a, b) => (RANK[b.threat.severity] || 0) - (RANK[a.threat.severity] || 0)),
     total: (t.rows || []).length, unread: all.length - rows.length, checked: rows.filter(r => FINAL.includes(r.verification.status)).length, fixed: n('mitigated'), partly: n('partially_mitigated'), cloud: n('awaiting_cloud_scan') };
 }
-const gap = r => (r.gaps || [])[0] || (r.requirements || []).flatMap(q => q.gaps || [])[0] || '';
+/** Why the threat is open. The gaps are a list of every unmet requirement, so only a single one can stand for the threat. */
+const gap = r => {
+  if (r.verification.why_open) return r.verification.why_open;
+  const all = (r.gaps || []).length ? r.gaps : (r.requirements || []).flatMap(q => q.gaps || []);
+  return all.length === 1 ? all[0] : all.length ? `${all.length} requirements are not met. Open Aribot for the list.` : '';
+};
 // Aribot stores an open verdict when it could not read the answer of its AI. That is no check: no confidence and no evidence.
 const unread = r => r.verification.could_not_check === true || r.verification.status === 'not_mitigated' && r.verification.confidence === 0 && !r.evidence;
 
@@ -170,12 +186,12 @@ async function scan(o) {
   if (!Number(d.files_scanned)) throw new GateError('the scan read no files, so it says nothing about this code');
   // The server's summary can leave out findings that were added late, so the listed findings count too.
   const by = {}; for (const l of LEVELS) by[l] = Math.max(Number((d.issues_summary || {})[l]) || 0, (d.issues || []).filter(i => i.severity === l).length);
-  const lines = [`Code scan: ${d.files_scanned} files, ${Number(d.issues_found) || 0} findings (${counts(by)})`];
+  const lines = [`Code scan: ${d.files_scanned} ${Number(d.files_scanned) === 1 ? 'file' : 'files'}, ${Number(d.issues_found) || 0} findings (${counts(by)})`];
   const issues = [...(d.issues || [])].sort((a, b) => (RANK[b.severity] || 0) - (RANK[a.severity] || 0));
   for (const i of issues.filter(i => RANK[i.severity] >= RANK.high).slice(0, 50)) lines.push(clean(`  ${i.file_path || '(no file)'}${i.line_start ? `:${i.line_start}` : ''}  ${String(i.severity).toUpperCase()}  ${i.title}`));
   const data = { scan: d };
-  const tables = [{ title: 'Findings', head: ['Severity', 'Where', 'Finding', 'Details'], rows: issues.map(i => [i.severity, `${i.file_path || ''}${i.line_start ? `:${i.line_start}` : ''}`, i.title, i.ai_recommendation || i.description || '']) }];
-  const notes = [`${d.files_scanned} files scanned, ${Number(d.issues_found) || 0} findings (${counts(by)}).`];
+  const tables = [{ head: ['Critical', 'High', 'Medium', 'Low'], rows: [levels(by)] }, { title: 'Findings', head: ['Severity', 'Where', 'Finding', 'Details'], rows: issues.map(i => [label(i.severity), `${i.file_path || ''}${i.line_start ? `:${i.line_start}` : ''}`, i.title, i.ai_recommendation || i.description || '']) }];
+  const notes = [...(o.withheld ? [o.withheld] : []), `${d.files_scanned} ${Number(d.files_scanned) === 1 ? 'file' : 'files'} scanned.`];
   let status = over(by, level) ? 'fail' : 'pass'; let short = '';
   // Files the AI gave no readable answer for were not checked: with a limit set, that is not a pass.
   const missed = Number((d.summary || {}).unexamined_count) || 0;
@@ -188,7 +204,8 @@ async function scan(o) {
     const line = `Traceability: ${v.total} threats in the design, ${v.checked} checked in this code (${v.fixed} fixed, ${v.partly} partly, ${v.checked - v.fixed - v.partly} open), ${v.cloud} need a cloud scan${v.unread ? `, ${v.unread} could not be checked` : ''}`;
     lines.push(line); notes.push(line);
     for (const r of v.open.slice(0, 30)) lines.push(clean(`  ${r.component}  ${String(r.threat.severity).toUpperCase()}  ${r.threat.name}  ${gap(r)}`));
-    tables.push({ title: 'Threats still open in this code', head: ['Severity', 'Component', 'Threat', 'Why', 'Requirements'], rows: v.open.map(r => [r.threat.severity, r.component, r.threat.name, gap(r), (r.requirements || []).slice(0, 4).map(q => q.code).join(', ')]) });
+    const cited = v.open.some(r => (r.evidence || {}).file);
+    tables.push({ title: 'Threats still open in this code', head: ['Severity', 'Component', 'Threat', 'Why it is open', ...(cited ? ['Where'] : [])], rows: v.open.map(r => [label(r.threat.severity), r.component, r.threat.name, gap(r), ...(cited ? [(r.evidence || {}).file || ''] : [])]) });
     const late = !v.finished ? 'Aribot did not finish checking the threats against this code, so this list is incomplete. Open Aribot for the final result.' : !v.checked ? 'No threat could be checked against this code.' : v.unread ? `${v.unread} threats could not be checked against this code. Scan again or check them in Aribot.` : '';
     if (late) { lines.push(late); notes.push(late); if (status === 'pass') status = 'warn'; }
     // With a limit set by the user, threats that were not checked are not a pass.
@@ -197,7 +214,7 @@ async function scan(o) {
   } else lines.push('No threat model is linked, so there is no traceability. Set the diagram input.');
   if (!repo) lines.push('This repository is not connected in Aribot, so fixes cannot be opened as pull requests.');
   if (!repo) notes.push('Connect this repository in Aribot to open fixes as pull requests.');
-  return { lines, status, outcome: 'scanned', outputs: { scan: scanId }, data, title: 'Aribot code scan', reason: limit(over(by, level), level, 'findings') || (missed ? `${missed} files could not be checked.` : short), tables, notes,
+  return { lines, status, outcome: 'scanned', outputs: { scan: scanId }, data, title: 'Aribot Code Security scan', reason: limit(by, level, 'findings') || (missed ? `${missed} files could not be checked.` : short), tables, notes,
     marks: issues.filter(i => RANK[i.severity] >= RANK.medium).map(i => ({ file: i.file_path, line: i.line_start, severity: i.severity, text: `${i.title}. ${i.ai_recommendation || i.description || ''}` })) };
 }
 
@@ -209,7 +226,9 @@ async function cloud(o) {
     for (const a of acc) lines.push(clean(`  ${a.id}  ${a.service}  ${a.name}  ${a.enable === false ? 'off' : 'on'}`));
     lines.push('Connect an account in Aribot with its keyless setup. Cloud credentials never go through this pipeline.', 'Set the cloud-account input to one of these ids to scan it.');
     return { lines, status: acc.length ? 'pass' : 'warn', outcome: 'listed', outputs: {}, data: { accounts: acc.map(a => ({ id: a.id, service: a.service, name: a.name, enabled: a.enable !== false })) },
-      title: 'Aribot cloud accounts', tables: [{ head: ['Id', 'Cloud', 'Name', 'Scanning'], rows: acc.map(a => [a.id, a.service, a.name, a.enable === false ? 'off' : 'on']) }], notes: ['Set the cloud-account input to one of these ids to scan it.'] };
+      title: 'Aribot Cloud Security accounts', word: `${acc.length} connected`, reason: acc.length ? 'This step lists accounts. It did not scan them.' : 'No cloud account is connected in Aribot.',
+      tables: [{ head: ['Cloud', 'Accounts', 'Scanning on'], rows: Object.entries({ aws: 'AWS', azure: 'Azure', gcp: 'Google Cloud' }).map(([k, n]) => [n, acc.filter(a => String(a.service).toLowerCase() === k)]).filter(([, a]) => a.length).map(([n, a]) => [n, a.length, a.filter(x => x.enable !== false).length]) }],
+      notes: ['The log of this step lists each account with its id. Set the cloud-account input to an id to scan that account.'] };
   }
   const level = threshold(o.failOn);
   const json = { account_id: Number(id(o.cloudAccount, 'cloud-account')), scan_type: 'compliance' };
@@ -220,7 +239,7 @@ async function cloud(o) {
   const s = await call(o, 'GET', `/v2/connector/scan/${id(done.scan_id, 'the cloud scan')}`);
   const v = s.violations_summary || {};
   if (!Number(v.results_evaluated)) throw new GateError('the cloud scan evaluated nothing, so it says nothing about this account');
-  return { lines: [`Cloud scan: ${v.results_evaluated} checks, ${Number(v.violations) || 0} failed (${counts(v.by_severity)})`], status: over(v.by_severity, level) ? 'fail' : 'pass', outcome: 'scanned', outputs: {}, data: s, title: 'Aribot cloud scan', reason: limit(over(v.by_severity, level), level, 'failed checks'),
+  return { lines: [`Cloud scan: ${v.results_evaluated} checks, ${Number(v.violations) || 0} failed (${counts(v.by_severity)})`], status: over(v.by_severity, level) ? 'fail' : 'pass', outcome: 'scanned', outputs: {}, data: s, title: 'Aribot Cloud Security scan', reason: limit(v.by_severity, level, 'failed checks'),
     tables: [{ title: 'Failed checks', head: ['Critical', 'High', 'Medium', 'Low'], rows: [levels(v.by_severity)] }], notes: [`${v.results_evaluated} checks, ${Number(v.violations) || 0} failed.`] };
 }
 
@@ -254,15 +273,15 @@ async function ai(o) {
     else if (f.split('/').some((_, i, p) => i > 0 && i < p.length - 1 && tracked.has(p.slice(i).join('/')))) lost++;
   }
   const r = await call(o, 'GET', `${CR}/shadow-ai/report/`);
-  const label = u => ({ sanctioned: 'approved', unsanctioned: 'not approved' }[u.classification] || 'no decision yet');
-  const lines = [`AI found in this code: ${uses.length}`, ...uses.slice(0, 50).map(u => clean(`  ${u.file_path || '(no file)'}${u.line_start ? `:${u.line_start}` : ''}  ${u.ai_provider}  ${u.model_name || ''}  ${label(u)}${u.has_hardcoded_key ? ', key written in the code' : ''}`))];
+  const decision = u => ({ sanctioned: 'approved', unsanctioned: 'not approved' }[u.classification] || 'no decision yet');
+  const lines = [`AI found in this code: ${uses.length}`, ...uses.slice(0, 50).map(u => clean(`  ${u.file_path || '(no file)'}${u.line_start ? `:${u.line_start}` : ''}  ${u.ai_provider}  ${u.model_name || ''}  ${decision(u)}${u.has_hardcoded_key ? ', key written in the code' : ''}`))];
   const unsure = lost ? `${lost} AI use(s) could not be tied to a file in this code. Check them in Aribot.` : '';
   if (unsure) lines.push(unsure);
   const bad = uses.filter(u => u.classification !== 'sanctioned' || u.has_hardcoded_key);
-  return { lines, status: bad.length || lost ? (o.strict ? 'fail' : 'warn') : 'pass', outcome: 'discovered', outputs: {}, data: { this_code: uses, company: r }, title: 'Aribot AI discovery',
-    reason: bad.length ? `${bad.length} AI use(s) in this code are not approved, still need a decision, or have a key in the code.` : unsure, notes: unsure ? [unsure] : [],
-    tables: [{ title: 'AI in this code', head: ['Provider', 'Model', 'Where', 'Decision', 'Key in code'], rows: uses.map(u => [u.ai_provider, u.model_name || '', `${u.file_path || ''}${u.line_start ? `:${u.line_start}` : ''}`, label(u), u.has_hardcoded_key ? 'yes' : 'no']) }],
-    marks: bad.map(u => ({ file: u.file_path, line: u.line_start, severity: u.has_hardcoded_key ? 'high' : 'medium', text: `${u.ai_provider}: ${label(u)}${u.has_hardcoded_key ? ', key written in the code' : ''}` })) };
+  return { lines, status: bad.length || lost ? (o.strict ? 'fail' : 'warn') : 'pass', outcome: 'discovered', outputs: {}, data: { this_code: uses, company: r }, title: 'Aribot Shadow AI Discovery',
+    reason: bad.length ? `${bad.length} of ${uses.length} AI ${uses.length === 1 ? 'use' : 'uses'} in this code ${bad.length === 1 ? 'needs' : 'need'} attention: not approved, no decision yet, or a key in the code.` : unsure, notes: [...(unsure ? [unsure] : []), ...(o.withheld ? [o.withheld] : [])],
+    tables: [{ title: 'AI in this code', head: ['Provider', 'Model', 'Where', 'Decision', 'Key in code'], rows: uses.map(u => [u.ai_provider, u.model_name || '', `${u.file_path || ''}${u.line_start ? `:${u.line_start}` : ''}`, decision(u), u.has_hardcoded_key ? 'yes' : 'no']) }],
+    marks: bad.map(u => ({ file: u.file_path, line: u.line_start, severity: u.has_hardcoded_key ? 'high' : 'medium', text: `${u.ai_provider}: ${decision(u)}${u.has_hardcoded_key ? ', key written in the code' : ''}` })) };
 }
 
 /** Refuses a scan that is not of this repository: its fix could be opened on another repository of the company. */
@@ -293,7 +312,7 @@ async function heal(o) {
     if (f.status === 'pr_created') { prs.push({ number: f.pr_number, url: f.pr_url }); lines.push(clean(`  ${r.threat.code}: pull request ${f.pr_url}`)); } else lines.push(clean(`  ${r.threat.code}: ${f.status}. ${f.message || ''}`));
   }
   if (prs.length && o.autoMerge) for (const p of prs) lines.push(clean(`  #${p.number}: ${await o.autoMerge(p)}`));
-  return { lines, status: rows.length && !prs.length ? 'warn' : 'pass', outcome: prs.length ? 'fixes_opened' : 'no_fix_opened', outputs: { 'pull-requests': prs.map(p => p.number).join(',') }, title: 'Aribot fixes', notes: lines };
+  return { lines, status: rows.length && !prs.length ? 'warn' : 'pass', outcome: prs.length ? 'fixes_opened' : 'no_fix_opened', outputs: { 'pull-requests': prs.map(p => p.number).join(',') }, title: 'Aribot Autonomous Remediation (Self-Healing)', notes: lines };
 }
 
 const COMMANDS = { gate: gateRun, model, scan, workbench, cloud, ai, heal };

@@ -4,7 +4,7 @@
 // No dependencies. Same rules as the aribot CLI (cli.py: parse_unified_diff, changed_files, check).
 const { execFileSync } = require('node:child_process');
 
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 const DEFAULT_HOST = 'https://aribot.ayurak.com';
 const TIMEOUT_MS = 120000;
 
@@ -142,6 +142,8 @@ function report(data, gate) {
   return lines;
 }
 
+const label = s => { const t = String(s || 'unrated'); return t[0].toUpperCase() + t.slice(1); };
+
 /** 'pass' | 'warn' | 'fail'. Anything other than allow or warn fails. */
 function result(outcome, strict) {
   if (outcome === 'allow') return 'pass';
@@ -161,21 +163,36 @@ function checkedOut(headSha, cwd) {
   throw new GateError(`the checked-out code (${here.slice(0, 12)}) is not the change being checked (${clean(want).slice(0, 12)}). Check out the pull request's code, then run the gate again.`);
 }
 
-async function run({ host, apiKey, gateConfig, gate, base, headSha, strict, cwd, fetchImpl }) {
+/** owner/name of a repository address, also for Azure Repos (organization/project/_git/name). */
+function repoPath(u) {
+  let s = String(u || '').trim(); try { s = decodeURIComponent(s); } catch { /* keep as it is */ }
+  return s.toLowerCase().replace(/^git@([^:]+):/, 'https://$1/').replace(/^https?:\/\/[^/]+\//, '').replace(/(^|\/)_git\//, '$1').replace(/(\.git)?\/*$/, '');
+}
+/** Is the gate configuration certainly of another repository? Only the last part is compared: hosts name the rest differently. */
+function otherRepo(configured, repoUrl) {
+  const name = u => repoPath(u).split('/').pop();
+  return Boolean(name(configured) && name(repoUrl) && name(configured) !== name(repoUrl));
+}
+
+async function run({ host, apiKey, gateConfig, gate, base, headSha, strict, cwd, repoUrl, fetchImpl }) {
   if (!/^[1-9]\d*$/.test(String(gateConfig || '').trim())) throw new GateError('the gate configuration must be its number in Aribot');
   const files = changedFiles(base, cwd);
   const head = checkedOut(headSha, cwd);
   const data = await decide({ host, apiKey, fetchImpl, body: { gate_config_id: Number(gateConfig), gate, head_sha: head, files, dirty: false } });
   const found = data.findings || [];
-  const status = result(data.outcome, strict);
+  const other = otherRepo(data.repository, repoUrl) ? `Gate configuration ${Number(gateConfig)} is for ${clean(data.repository)}, not for this repository, so this result does not describe this code. Use the configuration of this repository.` : '';
+  // An allow that was decided on another repository is not a pass.
+  let status = result(data.outcome, strict); if (other && status === 'pass') status = strict ? 'fail' : 'warn';
+  const lines = report(data, gate); if (other) lines.splice(1, 0, `  - ${other}`);
   return {
-    lines: report(data, gate), status, outcome: clean(data.outcome), data, title: 'Aribot security gate',
-    reason: { pass: 'The change is allowed.', warn: 'The change is allowed, with warnings.', fail: `The gate answered: ${clean(data.outcome)}.` }[status],
-    tables: [{ title: 'Findings', head: ['Severity', 'Where', 'Finding', 'Next step'], rows: found.map(f => [f.severity || 'unrated', f.file ? `${f.file}${f.line_start ? `:${f.line_start}` : ''}` : '', f.threat_name || f.message || f.rule_key || 'finding', String(f.guidance || '').split('\n')[0]]) },
+    lines, status, outcome: clean(data.outcome), data, title: 'Aribot Pipeline Security gate',
+    reason: other || { pass: 'The change is allowed.', warn: 'The change is allowed, with warnings.', fail: data.outcome === 'block' ? 'The change is blocked.' : `The gate answered: ${clean(data.outcome)}.` }[status],
+    tables: [{ title: 'Findings', head: ['Severity', 'Where', 'Finding', 'Next step'], rows: found.map(f => [label(f.severity), f.file ? `${f.file}${f.line_start ? `:${f.line_start}` : ''}` : '', f.threat_name || f.message || f.rule_key || 'finding', String(f.guidance || '').split('\n')[0]]) },
       { title: 'Changed files without a component in the threat model', head: ['File'], rows: (data.unmapped_files || []).map(p => [p]) }],
-    notes: data.reasons || [],
+    // The list above already names these files.
+    notes: (data.reasons || []).filter(n => !/^\d+ changed files? (is|are) not mapped/.test(n)),
     marks: found.map(f => ({ file: f.file, line: f.line_start, severity: f.severity || 'medium', text: f.threat_name || f.message || f.rule_key || 'finding' })),
   };
 }
 
-module.exports = { VERSION, DEFAULT_HOST, GateError, git, call, sleep, parseDiff, changedFiles, checkedOut, checkHost, decide, report, result, run, clean };
+module.exports = { VERSION, DEFAULT_HOST, GateError, git, call, sleep, parseDiff, changedFiles, checkedOut, checkHost, decide, report, result, run, clean, label, otherRepo };
