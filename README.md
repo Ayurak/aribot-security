@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/Ayurak/aribot-go/Master/aribot-logo.png" alt="Aribot" width="96">
+
 # Aribot Security for GitHub Actions
 
 Aribot builds a threat model from your code, checks code and cloud against it, finds the AI in use, stops risky changes and opens the fixes as pull requests.
